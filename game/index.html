@@ -1,1 +1,223 @@
-<!-- comet catch game: full source will be replaced in the next step -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comet Catch — built from one prompt</title>
+<style>
+  html, body { margin:0; padding:0; background:#050914; height:100%; overflow:hidden;
+    font-family: "Segoe UI", system-ui, sans-serif; color:#eaf6ff; }
+  #wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; }
+  canvas { background: radial-gradient(1200px 700px at 50% 40%, #0b1e3f 0%, #050914 70%);
+    border:2px solid #1e5f8a; border-radius:12px; box-shadow:0 0 42px rgba(64,200,255,.35); }
+  #hint { margin-top:10px; font-size:15px; color:#9fd8ff; letter-spacing:.04em; }
+  kbd { background:#12314d; border:1px solid #2b6ea3; border-bottom-width:3px; border-radius:6px; padding:1px 7px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="960" height="600"></canvas>
+  <div id="hint"><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd> or <kbd>W A S D</kbd> fly &nbsp;·&nbsp; collect stars &nbsp;·&nbsp; dodge asteroids &nbsp;·&nbsp; <kbd>Space</kbd> start / restart</div>
+</div>
+<script>
+"use strict";
+// Comet Catch: pilot a glowing comet for 60 seconds.
+// Gold stars are points, grey asteroids cost a life. Three lives.
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height;
+const params = new URLSearchParams(location.search);
+const demoMode = params.has("shot");           // staged frames for the video
+const seedStart = Number(params.get("seed") || 1);
+
+let rngState = seedStart * 2654435761 >>> 0;
+function rand() { // small deterministic rng so staged frames are stable
+  rngState ^= rngState << 13; rngState >>>= 0;
+  rngState ^= rngState >> 17;
+  rngState ^= rngState << 5;  rngState >>>= 0;
+  return rngState / 4294967296;
+}
+
+const starsBg = [];
+for (let i = 0; i < 130; i++) starsBg.push({ x: rand()*W, y: rand()*H, r: rand()*1.6+0.4, tw: rand()*6.28 });
+
+const comet = { x: W*0.30, y: H*0.55, vx: 0, vy: 0, r: 16, trail: [] };
+let pickups = [], rocks = [], sparks = [];
+let score = 0, lives = 3, timeLeft = 60, state = "ready", lastTs = 0, spawnT = 0, rockT = 0;
+const keys = {};
+
+function reset() {
+  comet.x = W*0.30; comet.y = H*0.55; comet.vx = 0; comet.vy = 0; comet.trail = [];
+  pickups = []; rocks = []; sparks = [];
+  score = 0; lives = 3; timeLeft = 60; spawnT = 0; rockT = 0;
+  for (let i = 0; i < 5; i++) spawnStar();
+  for (let i = 0; i < 3; i++) spawnRock();
+}
+function spawnStar() {
+  pickups.push({ x: 80 + rand()*(W-160), y: 70 + rand()*(H-140), r: 13, spin: rand()*6.28 });
+}
+function spawnRock() {
+  const fromTop = rand() < 0.5;
+  rocks.push({ x: rand()*W, y: fromTop ? -30 : rand()*H*0.5, vx: -(40+rand()*70), vy: 30+rand()*60,
+               r: 18 + rand()*16, rot: rand()*6.28, vr: (rand()-0.5)*1.6, jag: 7 + (rand()*4|0) });
+}
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = rand()*6.283, s = 40 + rand()*130;
+    sparks.push({ x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, life: 0.55, color });
+  }
+}
+addEventListener("keydown", (e) => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.code === "Space") { e.preventDefault(); if (state !== "playing") { reset(); state = "playing"; } }
+  if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)) e.preventDefault();
+});
+addEventListener("keyup", (e) => { keys[e.key.toLowerCase()] = false; });
+
+function step(dt) {
+  const ax = (keys["arrowright"]||keys["d"] ? 1 : 0) - (keys["arrowleft"]||keys["a"] ? 1 : 0);
+  const ay = (keys["arrowdown"]||keys["s"] ? 1 : 0) - (keys["arrowup"]||keys["w"] ? 1 : 0);
+  comet.vx += ax * 1500 * dt; comet.vy += ay * 1500 * dt;
+  comet.vx *= Math.pow(0.12, dt); comet.vy *= Math.pow(0.12, dt);
+  comet.x = Math.max(comet.r, Math.min(W-comet.r, comet.x + comet.vx*dt));
+  comet.y = Math.max(54+comet.r, Math.min(H-comet.r, comet.y + comet.vy*dt));
+  comet.trail.unshift({ x: comet.x, y: comet.y });
+  if (comet.trail.length > 22) comet.trail.pop();
+
+  spawnT -= dt; if (spawnT <= 0 && pickups.length < 7) { spawnStar(); spawnT = 1.1; }
+  rockT -= dt;  if (rockT <= 0) { spawnRock(); rockT = 1.5; }
+  for (const s of pickups) s.spin += dt*2.4;
+  for (const r of rocks) { r.x += r.vx*dt; r.y += r.vy*dt; r.rot += r.vr*dt; }
+  rocks = rocks.filter(r => r.x > -60 && r.y < H+60);
+  for (const p of sparks) { p.x += p.vx*dt; p.y += p.vy*dt; p.life -= dt; }
+  sparks = sparks.filter(p => p.life > 0);
+
+  for (let i = pickups.length-1; i >= 0; i--) {
+    const s = pickups[i], dx = s.x-comet.x, dy = s.y-comet.y;
+    if (dx*dx + dy*dy < (s.r+comet.r+4)*(s.r+comet.r+4)) {
+      pickups.splice(i,1); score += 10; burst(s.x, s.y, "#ffd94d", 14);
+    }
+  }
+  for (let i = rocks.length-1; i >= 0; i--) {
+    const r = rocks[i], dx = r.x-comet.x, dy = r.y-comet.y;
+    if (dx*dx + dy*dy < (r.r*0.82+comet.r)*(r.r*0.82+comet.r)) {
+      rocks.splice(i,1); lives -= 1; burst(comet.x, comet.y, "#ff7a59", 20);
+      if (lives <= 0) state = "over";
+    }
+  }
+  timeLeft -= dt;
+  if (timeLeft <= 0) { timeLeft = 0; state = "over"; }
+}
+
+function drawStarShape(x, y, r, rot, fill) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.fillStyle = fill;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 === 0 ? r : r*0.45, a = i * Math.PI/5 - Math.PI/2;
+    ctx[i ? "lineTo" : "moveTo"](Math.cos(a)*rad, Math.sin(a)*rad);
+  }
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+function draw(t) {
+  ctx.clearRect(0, 0, W, H);
+  // soft nebula wash, two slow-drifting colour clouds behind everything
+  const neb1 = ctx.createRadialGradient(W*0.22 + Math.sin(t/9000)*24, H*0.30, 10, W*0.22, H*0.30, 300);
+  neb1.addColorStop(0, "rgba(88,44,160,.34)"); neb1.addColorStop(1, "rgba(88,44,160,0)");
+  ctx.fillStyle = neb1; ctx.fillRect(0, 54, W, H-54);
+  const neb2 = ctx.createRadialGradient(W*0.82, H*0.74 + Math.cos(t/11000)*18, 10, W*0.82, H*0.74, 280);
+  neb2.addColorStop(0, "rgba(10,110,140,.30)"); neb2.addColorStop(1, "rgba(10,110,140,0)");
+  ctx.fillStyle = neb2; ctx.fillRect(0, 54, W, H-54);
+  for (const b of starsBg) {
+    ctx.globalAlpha = 0.45 + 0.35*Math.sin(t/700 + b.tw);
+    ctx.fillStyle = "#cfeaff"; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.283); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // HUD bar
+  ctx.fillStyle = "rgba(6,20,38,.85)"; ctx.fillRect(0, 0, W, 54);
+  ctx.fillStyle = "#ffd94d"; ctx.font = "bold 26px system-ui";
+  ctx.fillText("★ " + score, 22, 37);
+  ctx.fillStyle = "#ff8fa3"; ctx.font = "bold 26px system-ui";
+  ctx.fillText("♥ ".repeat(Math.max(0, lives)) || "—", 150, 37);
+  ctx.fillStyle = "#9fd8ff"; ctx.textAlign = "right";
+  ctx.fillText(Math.ceil(timeLeft) + "s", W-22, 37); ctx.textAlign = "left";
+  ctx.fillStyle = "#eaf6ff"; ctx.font = "bold 22px system-ui"; ctx.textAlign = "center";
+  ctx.fillText("COMET CATCH", W/2, 36); ctx.textAlign = "left";
+
+  for (const s of pickups) {
+    ctx.save(); ctx.shadowColor = "#ffd94d"; ctx.shadowBlur = 18;
+    drawStarShape(s.x, s.y, s.r, s.spin, "#ffd94d"); ctx.restore();
+  }
+  for (const r of rocks) {
+    ctx.save(); ctx.translate(r.x, r.y); ctx.rotate(r.rot);
+    ctx.fillStyle = "#8d99ae"; ctx.strokeStyle = "#5c6779"; ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let i = 0; i < r.jag; i++) {
+      const a = i/r.jag * 6.283, rad = r.r * (0.78 + ((i*37)%10)/28);
+      ctx[i ? "lineTo" : "moveTo"](Math.cos(a)*rad, Math.sin(a)*rad);
+    }
+    ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+  // comet trail, then the comet head with a glow
+  for (let i = comet.trail.length-1; i >= 2; i--) {
+    const p = comet.trail[i], f = 1 - i/comet.trail.length;
+    ctx.globalAlpha = f*0.5; ctx.fillStyle = "#40c8ff";
+    ctx.beginPath(); ctx.arc(p.x, p.y, comet.r*f*0.9, 0, 6.283); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.save(); ctx.shadowColor = "#7ae2ff"; ctx.shadowBlur = 26;
+  const g = ctx.createRadialGradient(comet.x-5, comet.y-6, 2, comet.x, comet.y, comet.r+4);
+  g.addColorStop(0, "#ffffff"); g.addColorStop(0.45, "#9beaff"); g.addColorStop(1, "#1e90d6");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(comet.x, comet.y, comet.r, 0, 6.283); ctx.fill(); ctx.restore();
+  for (const p of sparks) {
+    ctx.globalAlpha = Math.max(0, p.life/0.55); ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 3.2, 0, 6.283); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  if (state === "ready") {
+    ctx.fillStyle = "rgba(3,8,18,.62)"; ctx.fillRect(0, 54, W, H-54);
+    ctx.fillStyle = "#ffffff"; ctx.font = "bold 52px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("COMET CATCH", W/2, H/2 - 30);
+    ctx.font = "24px system-ui"; ctx.fillStyle = "#9fd8ff";
+    ctx.fillText("Collect stars. Dodge asteroids. Survive 60 seconds.", W/2, H/2 + 12);
+    ctx.fillStyle = "#ffd94d"; ctx.font = "bold 26px system-ui";
+    ctx.fillText("Press SPACE to fly", W/2, H/2 + 58); ctx.textAlign = "left";
+  }
+  if (state === "over") {
+    ctx.fillStyle = "rgba(3,8,18,.66)"; ctx.fillRect(0, 54, W, H-54);
+    ctx.fillStyle = "#ffffff"; ctx.font = "bold 48px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(lives > 0 ? "TIME UP!" : "COMET DOWN!", W/2, H/2 - 24);
+    ctx.fillStyle = "#ffd94d"; ctx.font = "bold 34px system-ui";
+    ctx.fillText("Final score  ★ " + score, W/2, H/2 + 28);
+    ctx.fillStyle = "#9fd8ff"; ctx.font = "22px system-ui";
+    ctx.fillText("Press SPACE to play again", W/2, H/2 + 68); ctx.textAlign = "left";
+  }
+}
+function frame(ts) {
+  const dt = Math.min(0.033, (ts - lastTs)/1000 || 0.016); lastTs = ts;
+  if (state === "playing") step(dt);
+  draw(ts);
+  requestAnimationFrame(frame);
+}
+reset();
+if (demoMode) {
+  // Staged scene for screenshots / video frames: mid-game action.
+  state = "playing"; score = 70; lives = 2; timeLeft = 34;
+  comet.x = W*0.46; comet.y = H*0.52;
+  for (let i = 0; i < 26; i++) comet.trail.push({ x: comet.x - i*11, y: comet.y + Math.sin(i*0.5)*7 });
+  burst(comet.x + 120, comet.y - 70, "#ffd94d", 10);
+}
+requestAnimationFrame(frame);
+// Still-frame export for the video: ?shot=1&export=1 downloads one JPEG
+// of the staged scene, named after the scene, once it has settled.
+if (params.has("export")) {
+  setTimeout(() => {
+    const a = document.createElement("a");
+    a.download = "comet-catch-" + (params.get("shot") || "scene") + ".jpg";
+    a.href = cv.toDataURL("image/jpeg", 0.92);
+    a.click();
+  }, 900);
+}
+</script>
+</body>
+</html>
