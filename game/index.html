@@ -75,10 +75,18 @@ addEventListener("keydown", (e) => {
 addEventListener("keyup", (e) => { keys[e.key.toLowerCase()] = false; });
 
 function step(dt) {
+  if (demoMode && pickups.length) {
+    // autopilot for staged frames: steer the comet at the nearest star
+    let best = pickups[0], bd = Infinity;
+    for (const s of pickups) { const d = (s.x-comet.x)*(s.x-comet.x) + (s.y-comet.y)*(s.y-comet.y); if (d < bd) { bd = d; best = s; } }
+    keys["arrowright"] = best.x > comet.x + 8; keys["arrowleft"] = best.x < comet.x - 8;
+    keys["arrowdown"] = best.y > comet.y + 8; keys["arrowup"] = best.y < comet.y - 8;
+  }
   const ax = (keys["arrowright"]||keys["d"] ? 1 : 0) - (keys["arrowleft"]||keys["a"] ? 1 : 0);
   const ay = (keys["arrowdown"]||keys["s"] ? 1 : 0) - (keys["arrowup"]||keys["w"] ? 1 : 0);
   comet.vx += ax * 1500 * dt; comet.vy += ay * 1500 * dt;
   comet.vx *= Math.pow(0.12, dt); comet.vy *= Math.pow(0.12, dt);
+  
   comet.x = Math.max(comet.r, Math.min(W-comet.r, comet.x + comet.vx*dt));
   comet.y = Math.max(54+comet.r, Math.min(H-comet.r, comet.y + comet.vy*dt));
   comet.trail.unshift({ x: comet.x, y: comet.y });
